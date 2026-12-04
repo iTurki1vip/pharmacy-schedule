@@ -7,4 +7,3 @@ output/
 __pycache__/
 *.pyc
 .venv/
-config/google_client_secret.json

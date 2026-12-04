@@ -6,6 +6,7 @@ import logging
 from collections import Counter
 
 from .ai import AIError
+from .config import rel
 from .match import score_job
 from .sources import discover_all
 from .store import Store
@@ -71,7 +72,7 @@ def tailor_all(store: Store, profile: dict, search: dict, limit: int | None = No
         note = "CV tailored"
         if t["report"]:
             note += f"; fact check: {len(t['report'])} AI suggestion(s) rejected/kept original"
-        store.update(job["id"], status="tailored", cv_path=t["cv_path"], cover_path=t["cover_path"],
-                     packet_dir=t["packet_dir"], note=note)
+        store.update(job["id"], status="tailored", cv_path=rel(t["cv_path"]), cover_path=rel(t["cover_path"]),
+                     packet_dir=rel(t["packet_dir"]), note=note)
         c["tailored"] += 1
     return c

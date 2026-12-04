@@ -5,7 +5,7 @@ import html
 import json
 from pathlib import Path
 
-from .config import OUTPUT_DIR
+from .config import OUTPUT_DIR, abspath
 from .store import Store
 
 ORDER = ["needs_input", "manual", "tailored", "matched", "apply_failed", "applied",
@@ -21,7 +21,7 @@ LABEL = {
 def _file_link(p: str | None, text: str) -> str:
     if not p:
         return ""
-    return f'<a href="{html.escape(Path(p).resolve().as_uri())}">{text}</a>'
+    return f'<a href="{html.escape(abspath(p).resolve().as_uri())}">{text}</a>'
 
 
 def build(store: Store) -> Path:

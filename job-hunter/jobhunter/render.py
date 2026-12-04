@@ -123,7 +123,9 @@ def _to_pdf(path: Path) -> None:
 
 def best_file(docx_path: str | None) -> str | None:
     """PDF when available (preferred by most forms), else the .docx."""
+    from .config import abspath
     if not docx_path:
         return None
-    pdf = Path(docx_path).with_suffix(".pdf")
-    return str(pdf) if pdf.exists() else docx_path
+    docx = abspath(docx_path)
+    pdf = docx.with_suffix(".pdf")
+    return str(pdf) if pdf.exists() else str(docx)

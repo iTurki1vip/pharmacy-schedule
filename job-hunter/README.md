@@ -43,6 +43,7 @@ python -m jobhunter check
 Keys in `.env`:
 - `ANTHROPIC_API_KEY`: for the fit check and tailoring (get one at console.anthropic.com).
 - `RAPIDAPI_KEY`: for the JSearch aggregator, the widest coverage (LinkedIn, Bayt, Indeed, GulfTalent, company sites via Google for Jobs). It has a free tier.
+- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `DRIVE_WEBAPP_URL`, `DRIVE_WEBAPP_SECRET`: see *Records of every application* below.
 - Optional: `SERPAPI_KEY` (an alternative aggregator) and `SMTP_*` (for e-mail applications; use an app password).
 
 `config/profile.yaml`, `config/search.yaml`, `.env`, `data/` and `output/` are git-ignored. **This repository is public, so never commit them.**
@@ -68,9 +69,9 @@ Or schedule `python -m jobhunter run` with cron (Linux/macOS) or Task Scheduler 
 
 Safety limits: `max_applications_per_day` (default 25), never applying twice to the same company and title, re-checking the link right before applying, and a screenshot before and after every submission, saved in the job folder.
 
-## Records of every application (Google Drive + notifications)
+## Records of every application (Google Drive + Telegram)
 
-After every application, whether the tool submitted it, you submitted it in the browser it filled, it went by e-mail, or you ran `mark <id> applied`, the tool:
+After every application, whether the tool submitted it, you submitted it in the browser it filled, it went by e-mail, or you tapped **/applied** in Telegram, the tool:
 
 1. Creates a folder in your Google Drive: `Job Applications/2026-12-04 - Company - Position/` containing
    - **CV sent**: the exact file that was submitted
@@ -78,31 +79,52 @@ After every application, whether the tool submitted it, you submitted it in the 
    - **Job posting.txt**: the full ad text, which you still have after the company takes the ad down
    - **Application summary.txt**: date, link, method, every answer typed into the form, and the job requirements your CV doesn't show (so you can prepare for those interview questions)
    - **Confirmation screenshot.png** (online forms)
-2. Updates a Google Sheet, `Job Applications/Applications Log`, with one row per application.
-3. Notifies you by e-mail and/or Telegram: company, position, date and the Drive folder link.
+2. Adds a row to the Google Sheet `Job Applications/Applications Log`. Rows are added, never rewritten, so your own notes in the *Interview?* and *Notes* columns are kept.
+3. Sends you a Telegram message: company, position, date and the Drive folder link.
 
-If an upload fails (for example, no internet), the job is still marked applied. Run `python -m jobhunter sync` to upload what's missing.
+**Jobs you have to submit yourself** (LinkedIn, Bayt, Workday, forms with a CAPTCHA…) go into `Job Applications/To apply yourself/`, with the CV, cover letter and a sheet of answers to copy. You also get a Telegram message with the link and two one-tap commands:
+- `/applied_<id>`: once you've applied; the job is recorded exactly like the others and removed from the to-do folder
+- `/skip_<id>`: not interested
 
-The tool asks Drive for the narrowest permission (`drive.file`), so it can only see files it created itself, not the rest of your Drive.
+Other bot commands: `/status` and `/help`. The bot only obeys your own chat.
 
-### Setup (once, about 10 minutes)
+If an upload fails, the job is still marked applied and the next run (or `python -m jobhunter sync`) uploads it.
 
-**Google Drive**
-1. Go to console.cloud.google.com, create a project, then go to *APIs & Services → Library* and enable the **Google Drive API**.
-2. *OAuth consent screen*: choose External, fill in the app name and your e-mail, and add yourself under *Test users*.
-3. *Credentials → Create credentials → OAuth client ID → Desktop app*. Download the JSON file and save it as `config/google_client_secret.json`.
-4. Run `python -m jobhunter drive-login`. A browser opens; sign in and allow access. That's all; the tool refreshes access by itself after that.
+### Setup: Telegram (5 minutes)
+1. In Telegram, open **@BotFather**, send `/newbot` and pick a name. It gives you a token, which is your `TELEGRAM_BOT_TOKEN`.
+2. Open your new bot and send it any message (for example `hi`).
+3. Run `python -m jobhunter telegram-chat-id` (with the token in `.env`). The number it prints is your `TELEGRAM_CHAT_ID`.
+4. Run `python -m jobhunter test-notify`. The test message should arrive on your phone.
 
-**Notifications** (pick one or both, in `.env`)
-- E-mail: set `NOTIFY_EMAIL` plus the `SMTP_*` settings (for Gmail, use an app password).
-- Telegram (instant phone push): message @BotFather and send `/newbot` to get `TELEGRAM_BOT_TOKEN`. Send your bot any message, then open `https://api.telegram.org/bot<token>/getUpdates` to find your `TELEGRAM_CHAT_ID`.
-- Test it with `python -m jobhunter test-notify`.
+### Setup: Google Drive (5 minutes, no developer console)
+1. Open **script.google.com** while signed in to your Google account, then click **New project**.
+2. Delete the sample code and paste everything from `google_apps_script/Code.gs`.
+3. On the `const SECRET = ...` line, replace `CHANGE-ME-...` with a long random phrase you make up. That phrase is your `DRIVE_WEBAPP_SECRET`.
+4. Click **Deploy → New deployment → ⚙ → Web app**. Set *Execute as*: **Me**, and *Who has access*: **Anyone**. Click **Deploy**, then **Authorize access** and allow it. Google warns that the app is unverified, because it's your own script: choose *Advanced → Go to project*.
+5. Copy the **Web app URL**. That's your `DRIVE_WEBAPP_URL`.
+6. Run `python -m jobhunter drive-test`.
 
-You also get one message after each run if jobs are waiting for you (to submit yourself, or because a form asked a question your profile doesn't answer).
+"Anyone" only means the URL can receive requests. Without your secret phrase, every request is refused, and the script only works inside its own `Job Applications` folder.
 
-## Does my computer have to be on all the time?
+## Running in the cloud (your computer can be off)
 
-No. Each run catches up on everything posted since the last one, and jobs usually stay open for weeks. Running once or twice a day when your computer happens to be on is enough. To run with your computer off, the same commands can run on a free GitHub Actions schedule in a **private** repository (never this public one, because it would hold your personal data).
+`.github/workflows/job-hunter.yml` runs one full cycle 4 times a day in GitHub Actions:
+1. read your Telegram commands
+2. find, check, score and tailor
+3. apply automatically where it safely can
+4. send everything else to *To apply yourself*
+5. save progress back to the repository
+
+The workflow refuses to run in a public repository. Use it only in a **private** one, because it stores your CVs and job database there.
+
+Setup:
+1. In the private repository, commit your filled-in `config/profile.yaml` and `config/search.yaml`. They're git-ignored by default, so use `git add -f config/profile.yaml config/search.yaml`. You can also edit them later on github.com, even from your phone.
+2. Go to **Settings → Secrets and variables → Actions → New repository secret** and add:
+   `ANTHROPIC_API_KEY`, `RAPIDAPI_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `DRIVE_WEBAPP_URL`, `DRIVE_WEBAPP_SECRET`
+   (optional: `SERPAPI_KEY`, and `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` for e-mail applications).
+3. Open the **Actions** tab, select **Job hunter**, and click **Run workflow** to try it straight away. After that it runs by itself.
+
+Costs: the GitHub Actions free plan for private repositories includes 2,000 minutes a month, and each run takes roughly 5–10 minutes (600–1,200 a month at 4 runs a day). Claude costs a few cents per job scored and tailored. The JSearch free tier is limited, so check its plan against the number of queries you set.
 
 ## Tests
 

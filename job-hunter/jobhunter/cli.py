@@ -11,7 +11,9 @@
   dashboard    rebuild output/dashboard.html
   status       counts per stage
   mark         set a job's status by hand, e.g. after you applied yourself
-  drive-login  connect Google Drive once (records of every application)
+  drive-test   check the Google Drive connection
+  telegram-chat-id  show your Telegram chat id (after you message your bot)
+  cloud-run    what the scheduled cloud job runs: Telegram commands, run, auto-apply, Drive sync
   sync         upload any application records not yet on Drive
   test-notify  send a test notification
 """
@@ -63,12 +65,33 @@ def run_once(args, store, profile, search) -> None:
     print("dashboard:", report.build(store))
 
 
+def cloud_run(store, profile, search) -> None:
+    """One unattended cycle (used by the GitHub Actions schedule)."""
+    from .apply import emailer
+    from .apply.runner import apply_all
+    from .records import drive_configured, sync
+    from .telegram_bot import poll
+    for name, fn in (("telegram", lambda: poll(store)),
+                     ("discover", lambda: pipeline.discover(store, search)),
+                     ("verify", lambda: pipeline.verify(store, search)),
+                     ("match", lambda: pipeline.match(store, profile, search)),
+                     ("tailor", lambda: pipeline.tailor_all(store, profile, search)),
+                     ("apply", lambda: apply_all(store, profile, search, mode="auto",
+                                                 email_ok=emailer.smtp_configured())),
+                     ("drive sync", lambda: sync(store) if drive_configured() else 0)):
+        try:  # one failing stage must not stop the others
+            print(f"{name}: {fn()}")
+        except Exception as e:
+            print(f"{name} FAILED: {type(e).__name__}: {e}")
+    print("dashboard:", report.build(store))
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="jobhunter", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("check", "discover", "verify", "dashboard", "status", "drive-login", "sync", "test-notify"):
+    for name in ("check", "discover", "verify", "dashboard", "status", "drive-test", "telegram-chat-id", "sync", "test-notify", "cloud-run"):
         sub.add_parser(name)
     for name in ("match", "tailor"):
         sub.add_parser(name).add_argument("--limit", type=int)
@@ -115,10 +138,19 @@ def main(argv: list[str] | None = None) -> None:
             else:
                 store.update(args.job_id, status=args.status, note=f"marked {args.status} by you")
             return
-        if args.cmd == "drive-login":
-            from .records import drive_login
-            drive_login()
-            print("Google Drive connected.")
+        if args.cmd == "drive-test":
+            from .records import ping
+            ping()
+            print("Google Drive script answered: OK")
+            return
+        if args.cmd == "telegram-chat-id":
+            from .http import get
+            tok = env("TELEGRAM_BOT_TOKEN")
+            if not tok:
+                sys.exit("set TELEGRAM_BOT_TOKEN first")
+            res = get(f"https://api.telegram.org/bot{tok}/getUpdates").json().get("result", [])
+            chats = {(u.get("message") or {}).get("chat", {}).get("id") for u in res} - {None}
+            print("\n".join(map(str, chats)) or "no messages yet: send your bot any message, then retry")
             return
         if args.cmd == "sync":
             from .records import sync
@@ -144,6 +176,8 @@ def main(argv: list[str] | None = None) -> None:
                 from .apply.runner import apply_all
                 _print("apply", apply_all(store, profile, search, mode=args.mode, limit=args.limit,
                                           only_ids=args.job, email_ok=args.email))
+            elif args.cmd == "cloud-run":
+                cloud_run(store, profile, search)
             elif args.cmd == "run":
                 run_once(args, store, profile, search)
             elif args.cmd == "watch":

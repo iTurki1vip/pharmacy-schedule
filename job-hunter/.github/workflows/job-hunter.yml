@@ -1,0 +1,64 @@
+# Runs the job hunter in GitHub's cloud every 6 hours, so your computer can be off.
+# USE ONLY IN A PRIVATE REPOSITORY: it commits your job database and tailored CVs back to the repo.
+name: Job hunter
+
+on:
+  schedule:
+    - cron: "23 1,7,13,19 * * *"   # 04:23, 10:23, 16:23, 22:23 Riyadh time
+  workflow_dispatch: {}            # "Run workflow" button in the Actions tab
+
+permissions:
+  contents: write
+
+concurrency:
+  group: job-hunter
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Refuse to run in a public repository
+        if: github.event.repository.private == false
+        run: |
+          echo "This repository is public. Make it private before running: it stores your CVs and data."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libreoffice-writer > /dev/null
+
+      - name: Run one cycle
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
+          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DRIVE_WEBAPP_URL: ${{ secrets.DRIVE_WEBAPP_URL }}
+          DRIVE_WEBAPP_SECRET: ${{ secrets.DRIVE_WEBAPP_SECRET }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+        run: python -m jobhunter cloud-run
+
+      - name: Save progress (job database, tailored CVs, dashboard)
+        if: always()
+        run: |
+          git config user.name "job-hunter-bot"
+          git config user.email "job-hunter-bot@users.noreply.github.com"
+          for p in data/jobs.db data/telegram_state.json output; do [ -e "$p" ] && git add -f "$p"; done
+          git diff --cached --quiet || git commit -q -m "Job hunter run $(date -u +%Y-%m-%dT%H:%MZ) [skip ci]"
+          git push

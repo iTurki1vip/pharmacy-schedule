@@ -15,30 +15,40 @@ from collections import Counter
 from pathlib import Path
 
 from ..ats import AUTO_APPLY_ATS, MANUAL_ONLY
-from ..config import OUTPUT_DIR
+from ..config import OUTPUT_DIR, abspath
 from ..render import best_file
 from ..store import Store, now
 from ..verify import check_link
 from . import emailer
-from ..records import notify, record_application
+from ..records import notify, publish_todo, record_application
 from .fields import all_values_text
 
 log = logging.getLogger(__name__)
 
 
 def _cover_text(job: dict) -> str:
-    p = Path(job["packet_dir"] or "") / "cover_letter.txt"
+    p = (abspath(job["packet_dir"]) or Path(".")) / "cover_letter.txt"
     return p.read_text(encoding="utf-8") if p.exists() else ""
 
 
 def _write_manual_packet(job: dict, profile: dict, reason: str) -> None:
-    d = Path(job["packet_dir"])
+    d = abspath(job["packet_dir"])
     (d / "HOW_TO_APPLY.txt").write_text(
         f"Apply here yourself: {job['apply_url']}\nWhy manual: {reason}\n\n"
         f"Upload: {best_file(job['cv_path'])}\n"
         f"Cover letter: {best_file(job['cover_path']) or '(none)'}\n\n"
         "Copy-paste values (all from your profile.yaml):\n\n" + all_values_text(profile),
         encoding="utf-8")
+
+
+def _set_manual(store: Store, job: dict, profile: dict, why: str, logd: dict | None = None) -> None:
+    _write_manual_packet(job, profile, why)
+    extra = {"apply_log": json.dumps(logd)} if logd else {}
+    store.update(job["id"], status="manual", note=why, **extra)
+    fits = ""
+    if job.get("match_json"):
+        fits = "; ".join(json.loads(job["match_json"]).get("matched_requirements", [])[:3])
+    publish_todo(store, job["id"], why, fits)
 
 
 def apply_all(store: Store, profile: dict, search: dict, mode: str = "review",
@@ -95,8 +105,7 @@ def apply_all(store: Store, profile: dict, search: dict, mode: str = "review",
             ats = job["ats"] or "other"
             if ats in MANUAL_ONLY:
                 why = f"{ats} needs your own account / does not allow automated applying"
-                _write_manual_packet(job, profile, why)
-                store.update(jid, status="manual", note=why)
+                _set_manual(store, job, profile, why)
                 stats["manual"] += 1
                 continue
 
@@ -118,12 +127,12 @@ def apply_all(store: Store, profile: dict, search: dict, mode: str = "review",
         if pw:
             pw.stop()
 
-    waiting = stats["manual"] + stats["needs_input"]
-    if waiting:
+    if unanswered_all:
         try:
-            notify(f"{waiting} job(s) need you",
-                   f"{stats['manual']} ready for you to submit yourself, {stats['needs_input']} waiting for an "
-                   "answer in profile.yaml. Open output/dashboard.html.")
+            notify(f"{stats['needs_input']} application(s) need an answer from you",
+                   "These forms asked questions your profile does not answer. Add the answers under "
+                   "`answers:` in config/profile.yaml and they will be applied next run:\n\n- "
+                   + "\n- ".join(q for q, _ in unanswered_all.most_common(15)))
         except Exception as e:
             log.warning("notification failed: %s", e)
     if unanswered_all:
@@ -140,7 +149,7 @@ def _apply_form(browser, job, profile, cv_file, cover_file, cover_text, mode, at
     from .browser import fill_form, open_form, submit
 
     jid = job["id"]
-    shots = Path(job["packet_dir"])
+    shots = abspath(job["packet_dir"])
     ctx = browser.new_context(locale="en-US", viewport={"width": 1280, "height": 1000})
     page = ctx.new_page()
     try:
@@ -151,8 +160,7 @@ def _apply_form(browser, job, profile, cv_file, cover_file, cover_text, mode, at
 
         if res.no_form:
             why = "no application form found on the page (may need an account)"
-            _write_manual_packet(job, profile, why)
-            store.update(jid, status="manual", apply_log=json.dumps(logd), note=why)
+            _set_manual(store, job, profile, why, logd)
             return "manual"
 
         if mode == "dry-run":
@@ -184,8 +192,7 @@ def _apply_form(browser, job, profile, cv_file, cover_file, cover_text, mode, at
                 return "needs_input"
             if res.captcha:
                 why = "CAPTCHA on the form"
-                _write_manual_packet(job, profile, why)
-                store.update(jid, status="manual", apply_log=json.dumps(logd), note=why)
+                _set_manual(store, job, profile, why, logd)
                 return "manual"
             if ats not in AUTO_APPLY_ATS and ats != "other":
                 return "skipped"

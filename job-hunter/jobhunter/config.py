@@ -74,6 +74,24 @@ def load_search() -> dict:
     return s
 
 
+def rel(p) -> str | None:
+    """Store paths relative to the project so the same database works locally and in the cloud."""
+    if not p:
+        return None
+    p = Path(p)
+    try:
+        return str(p.resolve().relative_to(ROOT))
+    except ValueError:
+        return str(p)
+
+
+def abspath(p) -> Path | None:
+    if not p:
+        return None
+    p = Path(p)
+    return p if p.is_absolute() else ROOT / p
+
+
 def env(name: str) -> str | None:
     v = os.environ.get(name, "").strip()
     return v or None

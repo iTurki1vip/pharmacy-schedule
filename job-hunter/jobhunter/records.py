@@ -6,41 +6,44 @@ For each application:
                    (postings are often taken down later), an application summary with the
                    date, link, method and every answer typed into the form, and the
                    confirmation screenshot.
-                "Job Applications/Applications Log" - a Google Sheet, one row per application.
-  Notification  e-mail to you and/or a Telegram message: company, position, date, Drive link.
+                "Job Applications/Applications Log" - a Google Sheet, one row added per application
+                (your own notes in the "Interview?" / "Notes" columns are kept).
+  Telegram      a message with company, position, date and the Drive link.
 
-Uploads that fail (no internet, Drive not set up yet) are retried by `python -m jobhunter sync`.
+Jobs you must submit yourself go to "Job Applications/To apply yourself/<job>/" and to Telegram,
+with one-tap /applied_<id> and /skip_<id> commands.
+
+Drive access goes through a small Google Apps Script you deploy in your own account
+(google_apps_script/Code.gs). Failed uploads are retried by `python -m jobhunter sync`.
 """
 from __future__ import annotations
 
-import csv
-import io
+import base64
 import json
 import logging
+import mimetypes
 import re
 from pathlib import Path
 
-from .config import DATA_DIR, ROOT, env
+from .config import abspath, env
 from .render import best_file
 from .store import Store, now
 
 log = logging.getLogger(__name__)
 
-SCOPES = ["https://www.googleapis.com/auth/drive.file"]  # only files this tool creates
-TOKEN_FILE = DATA_DIR / "google_token.json"
-STATE_FILE = DATA_DIR / "drive_state.json"
-FOLDER = "application/vnd.google-apps.folder"
-SHEET = "application/vnd.google-apps.spreadsheet"
-
 METHOD_TEXT = {
     "online_form": "Online form, submitted by the tool",
     "you_in_browser": "Online form, submitted by you in the browser the tool filled",
     "email": "E-mail",
-    "marked_by_you": "Submitted by you (marked as applied)",
+    "marked_by_you": "Submitted by you",
 }
 
 
-# ---------------------------------------------------------------- the one entry point
+class DriveError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- entry points
 
 def record_application(store: Store, job_id: str, method: str, details: str = "",
                        apply_log: dict | None = None) -> None:
@@ -50,17 +53,38 @@ def record_application(store: Store, job_id: str, method: str, details: str = ""
         fields["apply_log"] = json.dumps(apply_log, ensure_ascii=False)
     store.update(job_id, note=f"applied: {METHOD_TEXT.get(method, method)} {details}".strip(), **fields)
     job = dict(store.get(job_id))
+    if drive_configured():
+        try:
+            job["drive_url"] = upload_record(job)
+            store.update(job_id, drive_url=job["drive_url"])
+            _call({"action": "done", "folder_name": _folder_name(job, todo=True)})
+        except Exception as e:
+            log.warning("Drive upload failed (will retry with `sync`): %s", e)
+            store.update(job_id, note=f"Drive upload failed: {type(e).__name__}: {e}"[:300])
     try:
-        url = upload_to_drive(job) if drive_configured() else None
-        if url:
-            store.update(job_id, drive_url=url)
-            job["drive_url"] = url
-            update_log_sheet(store)
+        notify(f"Applied: {job['title']} at {job['company']}", summary_text(job, short=True))
     except Exception as e:
-        log.warning("Drive upload failed (will retry with `sync`): %s", e)
-        store.update(job_id, note=f"Drive upload failed: {type(e).__name__}: {e}"[:300])
+        log.warning("notification failed: %s", e)
+
+
+def publish_todo(store: Store, job_id: str, why_manual: str, fits: str = "") -> None:
+    """A job you need to submit yourself: files to Drive, message to Telegram. Never raises."""
+    job = dict(store.get(job_id))
+    url = ""
+    if drive_configured():
+        try:
+            url = upload_todo(job)
+        except Exception as e:
+            log.warning("Drive upload of to-do failed: %s", e)
+    short = job["id"]
+    text = (f"{job['title']}\n{job['company']} · {job['location']}\n"
+            f"Fit: {job['score']}/100" + (f" - {fits}" if fits else "") + "\n"
+            f"Why you submit it: {why_manual}\n\n"
+            f"Apply here: {job['apply_url']}\n"
+            + (f"CV + letter + answers: {url}\n" if url else "")
+            + f"\nWhen you've applied, tap /applied_{short}\nNot interested? /skip_{short}")
     try:
-        notify(f"Applied: {job['title']} at {job['company']}", _summary_text(job, short=True))
+        notify("Apply yourself", text)
     except Exception as e:
         log.warning("notification failed: %s", e)
 
@@ -68,22 +92,20 @@ def record_application(store: Store, job_id: str, method: str, details: str = ""
 def sync(store: Store) -> int:
     """Upload records for applied jobs that are not on Drive yet. Returns how many."""
     if not drive_configured():
-        raise RuntimeError("Google Drive is not set up: run `python -m jobhunter drive-login` first")
+        raise DriveError("Drive is not set up: DRIVE_WEBAPP_URL / DRIVE_WEBAPP_SECRET missing")
     n = 0
     for row in store.by_status("applied"):
         job = dict(row)
         if job.get("drive_url"):
             continue
-        url = upload_to_drive(job)
-        store.update(job["id"], drive_url=url, note="uploaded to Drive")
+        store.update(job["id"], drive_url=upload_record(job), note="uploaded to Drive")
         n += 1
-    update_log_sheet(store)
     return n
 
 
-# ---------------------------------------------------------------- what gets written
+# ---------------------------------------------------------------- content
 
-def _summary_text(job: dict, short: bool = False) -> str:
+def summary_text(job: dict, short: bool = False) -> str:
     lines = [
         f"Position:     {job['title']}",
         f"Company:      {job['company']}",
@@ -100,154 +122,108 @@ def _summary_text(job: dict, short: bool = False) -> str:
         lines.append(f"Fit score:    {job['score']}/100")
     if short:
         return "\n".join(lines)
-    logd = json.loads(job.get("apply_log") or "{}") if (job.get("apply_log") or "").startswith("{") else {}
+    raw = job.get("apply_log") or ""
+    logd = json.loads(raw) if raw.startswith("{") else {}
     if logd.get("filled"):
         lines += ["", "What was entered in the application form:"] + [f"  - {f}" for f in logd["filled"]]
-    packet = Path(job.get("packet_dir") or "")
-    rep = packet / "tailoring_report.json"
+    rep = (abspath(job.get("packet_dir")) or Path("/nonexistent")) / "tailoring_report.json"
     if rep.exists():
-        r = json.loads(rep.read_text(encoding="utf-8"))
-        gaps = r.get("job_requirements_not_shown_in_your_profile") or []
+        gaps = json.loads(rep.read_text(encoding="utf-8")).get("job_requirements_not_shown_in_your_profile") or []
         if gaps:
             lines += ["", "Requirements in the ad that your CV does not show (prepare for questions on these):"]
             lines += [f"  - {g}" for g in gaps]
     return "\n".join(lines)
 
 
-def _folder_name(job: dict) -> str:
-    name = f"{(job.get('applied_at') or now())[:10]} - {job['company']} - {job['title']}"
+def _folder_name(job: dict, todo: bool = False) -> str:
+    date = "" if todo else f"{(job.get('applied_at') or now())[:10]} - "
+    name = f"{date}{job['company']} - {job['title']}"
+    if todo:
+        name += f" [{job['id'][:6]}]"
     return re.sub(r"[\\/:*?\"<>|]+", " ", name)[:150]
 
 
-def files_for(job: dict) -> list[tuple[str, Path]]:
+def files_for(job: dict, todo: bool = False) -> list[tuple[str, Path]]:
     """(name on Drive, local file) for everything that documents this application."""
     out = []
-    packet = Path(job.get("packet_dir") or "")
+    packet = abspath(job.get("packet_dir")) or Path("/nonexistent")
+    label = "" if todo else " sent"
     cv = best_file(job.get("cv_path"))
     if cv:
-        out.append((f"CV sent{Path(cv).suffix}", Path(cv)))
+        out.append((f"CV{label}{Path(cv).suffix}", Path(cv)))
     cover = best_file(job.get("cover_path"))
     if cover:
-        out.append((f"Cover letter sent{Path(cover).suffix}", Path(cover)))
-    for local, remote in (("job_posting.txt", "Job posting.txt"),
-                          ("after_submit.png", "Confirmation screenshot.png"),
-                          ("tailoring_report.json", "Tailoring report.json")):
-        if (packet / local).exists():
-            out.append((remote, packet / local))
+        out.append((f"Cover letter{label}{Path(cover).suffix}", Path(cover)))
+    extra = [("job_posting.txt", "Job posting.txt")]
+    extra += [("HOW_TO_APPLY.txt", "How to apply + answers.txt"), ("cover_letter.txt", "Cover letter text.txt")] \
+        if todo else [("after_submit.png", "Confirmation screenshot.png"),
+                      ("tailoring_report.json", "Tailoring report.json")]
+    out += [(remote, packet / local) for local, remote in extra]
     return [(n, p) for n, p in out if p.exists()]
 
 
-# ---------------------------------------------------------------- Google Drive
+def _encode(name: str, path: Path) -> dict:
+    return {"name": name, "mime": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+            "data": base64.b64encode(path.read_bytes()).decode()}
+
+
+def _text_file(name: str, text: str) -> dict:
+    return {"name": name, "mime": "text/plain", "data": base64.b64encode(text.encode("utf-8")).decode()}
+
+
+# ---------------------------------------------------------------- Google Drive via your Apps Script
 
 def drive_configured() -> bool:
-    return TOKEN_FILE.exists()
+    return bool(env("DRIVE_WEBAPP_URL") and env("DRIVE_WEBAPP_SECRET"))
 
 
-def drive_login() -> None:
-    """One-time: opens your browser to let this tool create files in your Drive."""
-    from google_auth_oauthlib.flow import InstalledAppFlow
-    secret = ROOT / (env("GOOGLE_CLIENT_SECRET_FILE") or "config/google_client_secret.json")
-    if not secret.exists():
-        raise RuntimeError(f"{secret} not found - see README, 'Records of every application'")
-    creds = InstalledAppFlow.from_client_secrets_file(str(secret), SCOPES).run_local_server(port=0)
-    DATA_DIR.mkdir(exist_ok=True)
-    TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
+def _call(payload: dict) -> dict:
+    from .http import post
+    r = post(env("DRIVE_WEBAPP_URL"), data=json.dumps({**payload, "secret": env("DRIVE_WEBAPP_SECRET")}),
+             headers={"Content-Type": "text/plain"}, timeout=120)  # Apps Script answers via a redirect
+    try:
+        data = r.json()
+    except ValueError:
+        raise DriveError(f"Drive script returned HTTP {r.status_code}, not JSON (check the URL / deployment)")
+    if not data.get("ok"):
+        raise DriveError(data.get("error", "unknown error"))
+    return data
 
 
-def _service():
-    from google.auth.transport.requests import Request
-    from google.oauth2.credentials import Credentials
-    from googleapiclient.discovery import build
-    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
-    if not creds.valid and creds.refresh_token:
-        creds.refresh(Request())
-        TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
-    return build("drive", "v3", credentials=creds, cache_discovery=False)
+def upload_record(job: dict) -> str:
+    files = [_encode(n, p) for n, p in files_for(job)]
+    url_job = {**job}
+    files.append(_text_file("Application summary.txt", summary_text(url_job)))
+    row = [(job.get("applied_at") or "")[:10], job["company"], job["title"], job["location"],
+           METHOD_TEXT.get(job.get("apply_method") or "", job.get("apply_method") or ""),
+           job["apply_url"], job["score"] if job.get("score") is not None else ""]
+    return _call({"action": "record", "folder_name": _folder_name(job), "files": files, "row": row})["url"]
 
 
-def _state() -> dict:
-    return json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+def upload_todo(job: dict) -> str:
+    files = [_encode(n, p) for n, p in files_for(job, todo=True)]
+    return _call({"action": "todo", "folder_name": _folder_name(job, todo=True), "files": files})["url"]
 
 
-def _save_state(s: dict) -> None:
-    STATE_FILE.write_text(json.dumps(s, indent=2))
-
-
-def _root_folder(svc) -> str:
-    st = _state()
-    if st.get("root_id"):
-        try:
-            f = svc.files().get(fileId=st["root_id"], fields="id, trashed").execute()
-            if not f.get("trashed"):
-                return st["root_id"]
-        except Exception:
-            pass
-    f = svc.files().create(body={"name": env("DRIVE_ROOT_FOLDER") or "Job Applications", "mimeType": FOLDER},
-                           fields="id").execute()
-    st["root_id"] = f["id"]
-    _save_state(st)
-    return f["id"]
-
-
-def upload_to_drive(job: dict) -> str:
-    from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
-    svc = _service()
-    root = _root_folder(svc)
-    folder = svc.files().create(body={"name": _folder_name(job), "mimeType": FOLDER, "parents": [root]},
-                                fields="id, webViewLink").execute()
-    for name, path in files_for(job):
-        svc.files().create(body={"name": name, "parents": [folder["id"]]},
-                           media_body=MediaFileUpload(str(path), resumable=False), fields="id").execute()
-    job = {**job, "drive_url": folder["webViewLink"]}
-    summary = io.BytesIO(_summary_text(job).encode("utf-8"))
-    svc.files().create(body={"name": "Application summary.txt", "parents": [folder["id"]]},
-                       media_body=MediaIoBaseUpload(summary, mimetype="text/plain"), fields="id").execute()
-    return folder["webViewLink"]
-
-
-def log_csv(store: Store) -> bytes:
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(["Date applied", "Company", "Position", "Location", "Method", "Job link", "Drive folder",
-                "Fit score", "Interview?", "Notes"])
-    for r in sorted((dict(x) for x in store.by_status("applied")), key=lambda j: j["applied_at"] or "", reverse=True):
-        w.writerow([(r["applied_at"] or "")[:10], r["company"], r["title"], r["location"],
-                    METHOD_TEXT.get(r.get("apply_method") or "", r.get("apply_method") or ""),
-                    r["apply_url"], r.get("drive_url") or "", r["score"] if r["score"] is not None else "", "", ""])
-    return buf.getvalue().encode("utf-8")
-
-
-def update_log_sheet(store: Store) -> None:
-    """Rewrites the 'Applications Log' Google Sheet from the database.
-
-    It is regenerated each time, so notes you type in the Sheet itself are overwritten:
-    keep personal notes in the per-job folders, or in a copy of the Sheet."""
-    from googleapiclient.http import MediaIoBaseUpload
-    svc = _service()
-    st = _state()
-    media = MediaIoBaseUpload(io.BytesIO(log_csv(store)), mimetype="text/csv", resumable=False)
-    if st.get("sheet_id"):
-        try:
-            svc.files().update(fileId=st["sheet_id"], media_body=media).execute()
-            return
-        except Exception:
-            media = MediaIoBaseUpload(io.BytesIO(log_csv(store)), mimetype="text/csv", resumable=False)
-    f = svc.files().create(body={"name": "Applications Log", "mimeType": SHEET, "parents": [_root_folder(svc)]},
-                           media_body=media, fields="id").execute()
-    st = _state()
-    st["sheet_id"] = f["id"]
-    _save_state(st)
+def ping() -> None:
+    _call({"action": "ping"})
 
 
 # ---------------------------------------------------------------- notifications
 
+def telegram_configured() -> bool:
+    return bool(env("TELEGRAM_BOT_TOKEN") and env("TELEGRAM_CHAT_ID"))
+
+
 def notify(subject: str, body: str) -> None:
-    from .http import post
     sent = False
-    if env("TELEGRAM_BOT_TOKEN") and env("TELEGRAM_CHAT_ID"):
-        post(f"https://api.telegram.org/bot{env('TELEGRAM_BOT_TOKEN')}/sendMessage",
-             json={"chat_id": env("TELEGRAM_CHAT_ID"), "text": f"{subject}\n\n{body}",
-                   "disable_web_page_preview": True})
+    if telegram_configured():
+        from .http import post
+        r = post(f"https://api.telegram.org/bot{env('TELEGRAM_BOT_TOKEN')}/sendMessage",
+                 json={"chat_id": env("TELEGRAM_CHAT_ID"), "text": f"{subject}\n\n{body}"[:4000],
+                       "disable_web_page_preview": True})
+        if r.status_code != 200:
+            raise RuntimeError(f"Telegram returned {r.status_code}: {r.text[:200]}")
         sent = True
     if env("NOTIFY_EMAIL"):
         from .apply import emailer
