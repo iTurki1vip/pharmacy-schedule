@@ -11,6 +11,9 @@
   dashboard    rebuild output/dashboard.html
   status       counts per stage
   mark         set a job's status by hand, e.g. after you applied yourself
+  drive-login  connect Google Drive once (records of every application)
+  sync         upload any application records not yet on Drive
+  test-notify  send a test notification
 """
 from __future__ import annotations
 
@@ -65,7 +68,7 @@ def main(argv: list[str] | None = None) -> None:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("check", "discover", "verify", "dashboard", "status"):
+    for name in ("check", "discover", "verify", "dashboard", "status", "drive-login", "sync", "test-notify"):
         sub.add_parser(name)
     for name in ("match", "tailor"):
         sub.add_parser(name).add_argument("--limit", type=int)
@@ -104,9 +107,27 @@ def main(argv: list[str] | None = None) -> None:
             print(report.build(store))
             return
         if args.cmd == "mark":
-            from .store import now
-            extra = {"applied_at": now()} if args.status == "applied" else {}
-            store.update(args.job_id, status=args.status, note=f"marked {args.status} by you", **extra)
+            if not store.get(args.job_id):
+                sys.exit(f"no job with id {args.job_id} (ids are shown on the dashboard)")
+            if args.status == "applied":
+                from .records import record_application
+                record_application(store, args.job_id, "marked_by_you")
+            else:
+                store.update(args.job_id, status=args.status, note=f"marked {args.status} by you")
+            return
+        if args.cmd == "drive-login":
+            from .records import drive_login
+            drive_login()
+            print("Google Drive connected.")
+            return
+        if args.cmd == "sync":
+            from .records import sync
+            print(f"uploaded {sync(store)} application record(s) to Drive")
+            return
+        if args.cmd == "test-notify":
+            from .records import notify
+            notify("Test", "Notifications from the job hunter work.")
+            print("sent (check your e-mail / Telegram)")
             return
         search = load_search()
         if args.cmd == "discover":

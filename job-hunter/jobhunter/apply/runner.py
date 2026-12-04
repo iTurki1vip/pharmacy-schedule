@@ -20,6 +20,7 @@ from ..render import best_file
 from ..store import Store, now
 from ..verify import check_link
 from . import emailer
+from ..records import notify, record_application
 from .fields import all_values_text
 
 log = logging.getLogger(__name__)
@@ -85,8 +86,8 @@ def apply_all(store: Store, profile: dict, search: dict, mode: str = "review",
                         stats["skipped"] += 1
                         continue
                 emailer.send(msg)
-                store.update(jid, status="applied", applied_at=now(), apply_log=f"e-mailed {job['apply_email']}",
-                             note="applied by e-mail")
+                record_application(store, jid, "email", f"to {job['apply_email']}",
+                                   {"filled": [f"E-mail to {job['apply_email']}: {msg['Subject']}"]})
                 stats["applied"] += 1
                 continue
 
@@ -117,6 +118,14 @@ def apply_all(store: Store, profile: dict, search: dict, mode: str = "review",
         if pw:
             pw.stop()
 
+    waiting = stats["manual"] + stats["needs_input"]
+    if waiting:
+        try:
+            notify(f"{waiting} job(s) need you",
+                   f"{stats['manual']} ready for you to submit yourself, {stats['needs_input']} waiting for an "
+                   "answer in profile.yaml. Open output/dashboard.html.")
+        except Exception as e:
+            log.warning("notification failed: %s", e)
     if unanswered_all:
         path = OUTPUT_DIR / "questions_to_answer.txt"
         path.write_text(
@@ -163,8 +172,7 @@ def _apply_form(browser, job, profile, cv_file, cover_file, cover_text, mode, at
             if choice == "q":
                 return "quit"
             if choice == "d":
-                store.update(jid, status="applied", applied_at=now(), apply_log=json.dumps(logd),
-                             note="you submitted it in the browser")
+                record_application(store, jid, "you_in_browser", apply_log=logd)
                 return "applied"
             if choice != "s":
                 store.update(jid, apply_log=json.dumps(logd), note="skipped in review")
@@ -185,7 +193,7 @@ def _apply_form(browser, job, profile, cv_file, cover_file, cover_text, mode, at
         ok, detail = submit(page, shots)
         logd["submit"] = detail
         if ok:
-            store.update(jid, status="applied", applied_at=now(), apply_log=json.dumps(logd), note="applied online")
+            record_application(store, jid, "online_form", apply_log=logd)
             return "applied"
         store.update(jid, status="apply_failed", apply_log=json.dumps(logd),
                      note=f"submit not confirmed: {detail} (see screenshots in the packet folder)")

@@ -76,6 +76,11 @@ class Store:
         self.db = sqlite3.connect(path or DATA_DIR / "jobs.db")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(jobs)")}
+        for col in ("drive_url", "apply_method"):  # added after the first version
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE jobs ADD COLUMN {col} TEXT")
+        self.db.commit()
 
     def upsert(self, job: Job) -> bool:
         """Insert a newly found job. Returns True if it is new (and not a duplicate)."""

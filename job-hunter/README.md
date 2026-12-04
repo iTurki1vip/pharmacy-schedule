@@ -54,7 +54,7 @@ python -m jobhunter run                  # find, verify, score, tailor → open 
 python -m jobhunter apply                # review mode: browser fills, you press s / d / k / q
 python -m jobhunter apply --mode auto    # submit by itself where it safely can
 python -m jobhunter apply --mode dry-run # fill + screenshot only, to test
-python -m jobhunter mark <job_id> applied   # after you submitted a "manual" one yourself
+python -m jobhunter mark <job_id> applied   # after you submitted a "manual" one yourself (also saved to Drive)
 ```
 
 Keep it updating on its own:
@@ -67,6 +67,42 @@ python -m jobhunter watch --every-hours 6 --apply --mode auto   # also auto-appl
 Or schedule `python -m jobhunter run` with cron (Linux/macOS) or Task Scheduler (Windows).
 
 Safety limits: `max_applications_per_day` (default 25), never applying twice to the same company and title, re-checking the link right before applying, and a screenshot before and after every submission, saved in the job folder.
+
+## Records of every application (Google Drive + notifications)
+
+After every application, whether the tool submitted it, you submitted it in the browser it filled, it went by e-mail, or you ran `mark <id> applied`, the tool:
+
+1. Creates a folder in your Google Drive: `Job Applications/2026-12-04 - Company - Position/` containing
+   - **CV sent**: the exact file that was submitted
+   - **Cover letter sent** (if one was used)
+   - **Job posting.txt**: the full ad text, which you still have after the company takes the ad down
+   - **Application summary.txt**: date, link, method, every answer typed into the form, and the job requirements your CV doesn't show (so you can prepare for those interview questions)
+   - **Confirmation screenshot.png** (online forms)
+2. Updates a Google Sheet, `Job Applications/Applications Log`, with one row per application.
+3. Notifies you by e-mail and/or Telegram: company, position, date and the Drive folder link.
+
+If an upload fails (for example, no internet), the job is still marked applied. Run `python -m jobhunter sync` to upload what's missing.
+
+The tool asks Drive for the narrowest permission (`drive.file`), so it can only see files it created itself, not the rest of your Drive.
+
+### Setup (once, about 10 minutes)
+
+**Google Drive**
+1. Go to console.cloud.google.com, create a project, then go to *APIs & Services → Library* and enable the **Google Drive API**.
+2. *OAuth consent screen*: choose External, fill in the app name and your e-mail, and add yourself under *Test users*.
+3. *Credentials → Create credentials → OAuth client ID → Desktop app*. Download the JSON file and save it as `config/google_client_secret.json`.
+4. Run `python -m jobhunter drive-login`. A browser opens; sign in and allow access. That's all; the tool refreshes access by itself after that.
+
+**Notifications** (pick one or both, in `.env`)
+- E-mail: set `NOTIFY_EMAIL` plus the `SMTP_*` settings (for Gmail, use an app password).
+- Telegram (instant phone push): message @BotFather and send `/newbot` to get `TELEGRAM_BOT_TOKEN`. Send your bot any message, then open `https://api.telegram.org/bot<token>/getUpdates` to find your `TELEGRAM_CHAT_ID`.
+- Test it with `python -m jobhunter test-notify`.
+
+You also get one message after each run if jobs are waiting for you (to submit yourself, or because a form asked a question your profile doesn't answer).
+
+## Does my computer have to be on all the time?
+
+No. Each run catches up on everything posted since the last one, and jobs usually stay open for weeks. Running once or twice a day when your computer happens to be on is enough. To run with your computer off, the same commands can run on a free GitHub Actions schedule in a **private** repository (never this public one, because it would hold your personal data).
 
 ## Tests
 
