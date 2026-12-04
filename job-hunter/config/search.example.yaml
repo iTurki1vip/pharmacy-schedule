@@ -1,0 +1,56 @@
+# Copy to config/search.yaml and edit. Describes WHAT you are looking for.
+
+goals: |
+  Write 3-6 sentences about where you want your career to go, in your own words.
+  Example: I am a Saudi pharmacist in Riyadh aiming to move into clinical
+  pharmacy or medical affairs / regulatory roles at pharmaceutical companies,
+  hospitals or NUPCO. I prefer roles that build towards a clinical specialty
+  and leadership. I am not interested in sales-only roles.
+
+location:
+  must_contain_any: ["riyadh", "الرياض", "saudi arabia", "ksa"]
+  # Jobs whose location only says "Saudi Arabia" are kept, then the AI checks
+  # whether the description says Riyadh or another city.
+  allow_remote_in_ksa: true
+
+# Search phrases sent to aggregators (each one is a separate query).
+queries:
+  - "pharmacist"
+  - "clinical pharmacist"
+  - "medical affairs"
+  - "regulatory affairs pharmacist"
+  - "medical representative pharmacist"
+  - "صيدلي"
+
+# Quick filters before any AI scoring (cheap, case-insensitive).
+title_must_contain_any: ["pharma", "صيدل", "medical", "regulatory", "drug", "clinical"]
+exclude_if_title_contains: ["intern", "technician", "driver", "sales executive"]
+exclude_if_text_contains: ["non-saudi only", "for non saudi"]
+
+max_posting_age_days: 30
+min_match_score: 65                 # 0-100, from the AI fit check
+max_applications_per_day: 25
+cover_letters: true                 # write a fact-checked cover letter per job
+
+sources:
+  jsearch:                          # needs RAPIDAPI_KEY; widest coverage
+    enabled: true
+    pages_per_query: 2
+  serpapi:                          # needs SERPAPI_KEY; alternative aggregator
+    enabled: false
+  # Employers' own applicant systems (official, most reliable; no key needed).
+  # Find the identifiers in the URL of each company's careers page.
+  workday:
+    # host / tenant / site come from URLs like
+    #   https://novartis.wd3.myworkdayjobs.com/Novartis_Careers  ->  host, tenant=novartis, site=Novartis_Careers
+    # Check each one in your browser once; companies change these.
+    - {company: "Novartis",    host: "novartis.wd3.myworkdayjobs.com",    tenant: "novartis",    site: "Novartis_Careers"}
+    - {company: "Pfizer",      host: "pfizer.wd1.myworkdayjobs.com",      tenant: "pfizer",      site: "PfizerCareers"}
+    - {company: "AstraZeneca", host: "astrazeneca.wd3.myworkdayjobs.com", tenant: "astrazeneca", site: "Careers"}
+    - {company: "GSK",         host: "gsk.wd5.myworkdayjobs.com",         tenant: "gsk",         site: "GSKCareers"}
+  smartrecruiters: []               # company ids, e.g. ["SomeCompany1"]
+  greenhouse: []                    # board tokens, e.g. ["companyname"]
+  lever: []                         # company slugs, e.g. ["companyname"]
+
+ai:
+  model: "claude-opus-5-5"

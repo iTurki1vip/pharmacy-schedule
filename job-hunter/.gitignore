@@ -1,0 +1,9 @@
+# Personal data never leaves your machine (this repository is public)
+config/profile.yaml
+config/search.yaml
+.env
+data/
+output/
+__pycache__/
+*.pyc
+.venv/

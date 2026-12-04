@@ -1,0 +1,118 @@
+# ============================================================================
+#  YOUR SINGLE SOURCE OF TRUTH
+#  Copy this file to config/profile.yaml and fill it in. That copy is git-ignored.
+#
+#  Rules the tool follows:
+#   * Application forms are filled ONLY from this file. The AI never invents a
+#     value. If a form asks something not answered here, the application stops
+#     and the question is listed for you; add the answer under `answers:` once
+#     and every future form that asks it is filled the same way.
+#   * The tailored CV can only reorder, select and lightly reword what is written
+#     under `cv:`. A checker rejects any reworded line that adds a number, a
+#     name, a tool or a claim that is not in the original line.
+# ============================================================================
+
+personal:
+  first_name: "Your"
+  last_name: "Name"
+  full_name_arabic: ""            # optional
+  email: "you@example.com"
+  phone: "+9665XXXXXXXX"
+  city: "Riyadh"
+  country: "Saudi Arabia"
+  nationality: "Saudi"
+  linkedin: ""                    # full URL or empty
+  website: ""
+  gender: ""                      # leave empty to never auto-answer
+  date_of_birth: ""               # YYYY-MM-DD, leave empty to never auto-answer
+
+eligibility:
+  saudi_national: true
+  requires_sponsorship: false
+  work_authorization: "Saudi citizen"
+  notice_period_days: 30
+  available_from: ""              # YYYY-MM-DD or empty
+  willing_to_relocate: false
+  driving_license: true
+  # Leave salary empty and the tool will never fill it in for you:
+  # any form asking for it stops and asks you.
+  expected_salary_sar_monthly: ""
+  current_salary_sar_monthly: ""
+
+# Professional licences are facts the tool copies verbatim, never rewords.
+licenses:
+  - name: "SCFHS Professional Classification - Pharmacist"
+    number: ""
+    expiry: ""                    # YYYY-MM
+
+# Pre-approved answers to screening questions.
+# `match`: any of these phrases (case-insensitive) in the question label.
+# `answer`: exactly what gets typed / selected. For yes/no questions use Yes / No.
+answers:
+  - match: ["require sponsorship", "visa sponsorship", "need sponsorship"]
+    answer: "No"
+  - match: ["legally authorized", "authorized to work", "right to work"]
+    answer: "Yes"
+  - match: ["saudi national", "are you saudi"]
+    answer: "Yes"
+  - match: ["notice period"]
+    answer: "30 days"
+  - match: ["how did you hear", "source"]
+    answer: "Company careers website"
+  - match: ["scfhs", "saudi commission", "professional classification"]
+    answer: "Yes"
+  # - match: ["years of experience"]
+  #   answer: "3"
+  # Privacy-policy / data-consent checkboxes are left for you unless you uncomment this
+  # (it means you accept every employer's privacy terms when the tool applies):
+  # - match: ["privacy policy", "i consent", "i agree", "data processing"]
+  #   answer: "Yes"
+
+# ---------------------------------------------------------------------------
+# Master CV. Write everything true you might ever want to show.
+# Give every bullet a short unique id; the tailoring step selects by id.
+# ---------------------------------------------------------------------------
+cv:
+  headline: "Pharmacist (PharmD)"
+  # Write 2-4 summaries yourself, each true. The tool picks the best fit per job;
+  # it never writes a new summary.
+  summaries:
+    - id: s_clinical
+      text: "Licensed pharmacist with experience in ... (write your own)"
+    - id: s_retail
+      text: "Community pharmacist focused on ... (write your own)"
+
+  experience:
+    - id: exp1
+      employer: "Employer name"
+      title: "Pharmacist"
+      location: "Riyadh, Saudi Arabia"
+      start: "2023-01"
+      end: "present"
+      bullets:
+        - id: exp1_b1
+          text: "Dispensed and verified prescriptions ... (your real achievement)"
+        - id: exp1_b2
+          text: "Counselled patients on ... "
+
+  education:
+    - degree: "Doctor of Pharmacy (PharmD)"
+      institution: "University name"
+      location: "Riyadh"
+      start: "2016"
+      end: "2022"
+      details: ""                 # e.g. GPA, honours - only if true
+
+  certifications:
+    - name: "BLS - American Heart Association"
+      year: "2024"
+
+  skills:                         # exact strings; tailoring only picks from these
+    - "Prescription verification"
+    - "Patient counselling"
+    - "Inventory management"
+    - "Drug information"
+
+  languages:
+    - "Arabic (native)"
+    - "English (fluent)"
